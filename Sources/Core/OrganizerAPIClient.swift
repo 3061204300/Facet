@@ -35,6 +35,8 @@ private struct OrganizerEndpoint {
         }
         // Keep provider-specific prefixes (e.g. /api/v1 and /v1beta/openai).
         var path = components.percentEncodedPath.split(separator: "/").map(String.init)
+        // A bare host defaults to v1. An explicit unversioned route stays unversioned.
+        if path.isEmpty { path = ["v1"] }
         prefersResponses = path.last == "responses"
         if path.suffix(2) == ["chat", "completions"] {
             path.removeLast(2)
@@ -42,7 +44,6 @@ private struct OrganizerEndpoint {
             path.removeLast()
         }
         while path.suffix(2) == ["v1", "v1"] { path.removeLast() }
-        if path.isEmpty { path = ["v1"] }
         components.percentEncodedPath = "/" + path.joined(separator: "/")
         guard let url = components.url else { throw HomeOrganizerError.api(L("Invalid API URL.")) }
         base = url
@@ -287,7 +288,10 @@ private struct OrganizerReplyDecoder {
         }
         sawSSE = true
         let data = String(value.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-        if data == "[DONE]" { return true }
+        if data == "[DONE]" {
+            if api == .chatCompletions { completed = true }
+            return true
+        }
         if data.isEmpty { return false }
         let obj = try object(data)
         try checkError(obj)
@@ -337,6 +341,7 @@ private struct OrganizerReplyDecoder {
             throw invalid
         }
         switch choice["finish_reason"] as? String {
+        case "stop": completed = true
         case "length": throw incomplete
         case "content_filter": throw refused
         default: break
@@ -383,8 +388,8 @@ private struct OrganizerReplyDecoder {
             let obj = try object(plainJSON)
             try checkError(obj)
             if api == .responses { try readResponse(obj) } else { try readChat(obj, streaming: false) }
-        } else if api == .responses && !completed {
-            // A text part can finish well before the response as a whole.
+        } else if !completed {
+            // A closed connection or a finished text part alone does not finalize a stream.
             throw incomplete
         }
         let split = HomeOrganizerStore.extractThinking(from: text, explicitReasoning: reasoning)

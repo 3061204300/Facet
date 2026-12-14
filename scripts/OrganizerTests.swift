@@ -114,12 +114,20 @@ struct Suite {
         for (input, expected) in [("https://api.xingchiapi.com", base), (" \n\(base)/v1// ", base),
                                   (base + "/chat/completions/", base), (base + "/responses", base), (base + "/models/", base),
                                   ("https://example.com/api/v1/", "https://example.com/api/v1"),
+                                  ("https://example.com/chat/completions", "https://example.com"),
+                                  ("https://example.com/responses", "https://example.com"),
+                                  ("https://example.com/models", "https://example.com"),
                                   ("https://example.com/v1beta/openai", "https://example.com/v1beta/openai")] {
             session.fixtures = [(200, #"{"data":[{"id":"b"},{"id":"a"}]}"#)]
             let models = try await store.fetchModels(config: config(.responses, input))
             let req = session.requests.last!
             check(req.url!.absoluteString == expected + "/models" && req.httpMethod == "GET", "normalized model URL")
             check(models == ["a", "b"], "model list order")
+        }
+        for (url, payload) in [("https://example.com/chat/completions", chatOK), ("https://example.com/responses", ok)] {
+            session.fixtures = [(200, payload)]
+            _ = try await store.testConnection(config: config(.automatic, url))
+            check(session.requests.last?.url?.absoluteString == url, "preserve explicit unversioned routes")
         }
         let count = session.requests.count
         for url in ["bad", "ftp://example.com", "https://user@example.com", base + "?token=bad", base + "#bad"] {
@@ -204,9 +212,15 @@ struct Suite {
             let reply = try await client.send(config: config(api), prompt: prompt)
             check(reply.text == "你好" && reply.reasoning == "摘要", "separate reasoning and ordered final content")
         }
+        let chatDelta = #"data: {"choices":[{"delta":{"content":"OK"}}]}"#
+        for ending in ["data: [DONE]", #"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#] {
+            session.fixtures = [(200, chatDelta + "\n\n" + ending)]
+            check(try await client.testConnection(config: config(.chatCompletions)) == .chatCompletions, "Chat end marker")
+        }
         let leak = try json(["error": ["message": credential, "code": credential]])
         let partial = #"data: {"type":"response.output_text.done","text":"partial"}"#
         let errors: [(OrganizerAPIProtocol, Int, String, String)] = [
+            (.chatCompletions, 200, chatDelta, "incomplete"),
             (.automatic, 401, leak, "Authentication"), (.automatic, 403, leak, "Access denied"),
             (.automatic, 429, leak, "quota"), (.automatic, 500, leak, "unavailable"),
             (.automatic, 400, leak, "HTTP 400"), (.automatic, 404, #"{"error":{"code":"model_not_found"}}"#, "Model unavailable"),
@@ -248,9 +262,15 @@ struct Suite {
         let history = [OrganizerChatMessage(isUser: true, text: "先分类"),
                        OrganizerChatMessage(isUser: false, text: "好的", reasoning: "private reasoning"),
                        OrganizerChatMessage(isUser: false, text: "private failure", isError: true)]
-        func ask(_ text: String, api: OrganizerAPIProtocol = .responses) async throws -> (String, OrganizerPlan?, [String]) {
+        func ask(_ text: String, api: OrganizerAPIProtocol = .responses, streamed: Bool = false) async throws -> (String, OrganizerPlan?, [String]) {
             let reply: Object = api == .responses ? ["output": [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]]] : ["choices": [["message": ["content": text]]]]
-            session.fixtures = [(200, try json(reply))]
+            if streamed {
+                let delta = try json(["type": "response.output_text.delta", "delta": String(text.prefix(50))])
+                let end = try json(["type": "response.completed", "response": reply])
+                session.fixtures = [(200, "data: \(delta)\n\ndata: \(end)\n\n")]
+            } else {
+                session.fixtures = [(200, try json(reply))]
+            }
             let result = try await store.requestAIOrganize(config: config(api), selectedPages: selected, apps: apps,
                                                             history: history, userMessage: "请整理", widgetPageNumbers: [7]) { _, _ in }
             return (result.reply, result.plan, result.options)
@@ -271,6 +291,8 @@ struct Suite {
         check(preview.map(\.totalApps).reduce(0, +) == 148 && preview.map(\.widgetCount).reduce(0, +) == 1, "preview only covers selected pages and retains widget")
         let (_, legacy, _) = try await ask(planText, api: .chatCompletions)
         check(legacy?.folders.flatMap(\.apps).map(\.bundleID).sorted() == ids.sorted(), "same 148 over Chat")
+        let (_, streamed, _) = try await ask(planText, streamed: true)
+        check(streamed?.folders.count == 19 && streamed?.folders.flatMap(\.apps).map(\.bundleID).sorted() == ids.sorted(), "same 148 over Responses SSE")
         let badIndexes = #"{"action":"group","folders":[{"name":"123456789012345","apps":[0,1,1,"2",-9223372036854775808,149,"x"]},{"name":"dup","apps":[1]}]}"#
         let (_, sanitized, _) = try await ask(badIndexes)
         check(sanitized?.folders.first?.name.count == 12 && sanitized?.folders.count == 1, "sanitize folders")
