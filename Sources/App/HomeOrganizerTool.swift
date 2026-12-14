@@ -1020,12 +1020,15 @@ private struct APIProviderPreset: Identifiable {
     let name: String
     let baseURL: String
     let defaultModel: String
+    var apiProtocol: OrganizerAPIProtocol = .automatic
 }
 
 private let providerPresets: [APIProviderPreset] = [
     APIProviderPreset(id: "deepseek", name: "DeepSeek", baseURL: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat"),
     APIProviderPreset(id: "deepseek-r1", name: "DeepSeek R1", baseURL: "https://api.deepseek.com/v1", defaultModel: "deepseek-reasoner"),
     APIProviderPreset(id: "openai", name: "OpenAI", baseURL: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini"),
+    APIProviderPreset(id: "xingchi", name: L("Xingchi"), baseURL: "https://api.xingchiapi.com/v1",
+                      defaultModel: "gpt-6.3-astra", apiProtocol: .responses),
     APIProviderPreset(id: "openrouter", name: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", defaultModel: "deepseek/deepseek-r1"),
     APIProviderPreset(id: "gemini", name: "Gemini", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai", defaultModel: "gemini-2.5-flash"),
 ]
@@ -1119,6 +1122,54 @@ private struct OrganizerAPISettingsSheet: View {
 
     @State private var showKey = false
     @State private var showStylePrompt = false
+    @State private var connectionTask: Task<Void, Never>?
+    @State private var connectedProtocol: OrganizerAPIProtocol?
+    @State private var connectionError: String?
+
+    private func resetConnectionTest() {
+        connectionTask?.cancel()
+        connectionTask = nil
+        connectedProtocol = nil
+        connectionError = nil
+    }
+
+    private func testConnection() {
+        resetConnectionTest()
+        let config = model.apiConfig
+        connectionTask = Task { @MainActor in
+            do {
+                let api = try await HomeOrganizerStore.shared.testConnection(config: config)
+                guard !Task.isCancelled, config == model.apiConfig else { return }
+                connectedProtocol = api
+            } catch {
+                guard !Task.isCancelled, config == model.apiConfig else { return }
+                connectionError = error.localizedDescription
+            }
+            connectionTask = nil
+        }
+    }
+
+    private var connectionTestSection: some View {
+        Section {
+            Button(action: testConnection) {
+                HStack {
+                    Label(L("Test Connection"), systemImage: "network")
+                    Spacer()
+                    if connectionTask != nil { ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(connectionTask != nil)
+            if let api = connectedProtocol {
+                Label(L("Connection successful") + " · " + api.title, systemImage: "checkmark.circle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.green)
+            } else if let error = connectionError {
+                Text(error).font(.footnote).foregroundStyle(.red)
+            }
+        } footer: {
+            Text(L("Sends a short request without your app list or photos. Provider fees may apply."))
+        }
+    }
 
     private func isPresetActive(_ preset: APIProviderPreset) -> Bool {
         let base = model.apiConfig.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1142,8 +1193,13 @@ private struct OrganizerAPISettingsSheet: View {
                                 ForEach(providerPresets) { preset in
                                     let active = isPresetActive(preset)
                                     Button {
+                                        if URL(string: model.apiConfig.baseURL)?.host?.lowercased() != URL(string: preset.baseURL)?.host?.lowercased() {
+                                            model.apiConfig.apiKey = ""
+                                            showKey = false
+                                        }
                                         model.apiConfig.baseURL = preset.baseURL
                                         model.apiConfig.model = preset.defaultModel
+                                        model.apiConfig.apiProtocol = preset.apiProtocol
                                         model.availableModels = []
                                         model.modelFetchError = nil
                                     } label: {
@@ -1167,6 +1223,11 @@ private struct OrganizerAPISettingsSheet: View {
                 }
 
                 Section(L("OpenAI-Compatible API")) {
+                    Picker(L("API Protocol"), selection: $model.apiConfig.apiProtocol) {
+                        ForEach(OrganizerAPIProtocol.allCases, id: \.self) { api in
+                            Text(api.title).tag(api)
+                        }
+                    }
                     TextField("Base URL", text: $model.apiConfig.baseURL)
                         .font(.subheadline.monospaced())
                         .textInputAutocapitalization(.never)
@@ -1268,6 +1329,8 @@ private struct OrganizerAPISettingsSheet: View {
                     Text(L("Model"))
                 }
 
+                connectionTestSection
+
                 Section {
                     DisclosureGroup(L("Organizing Style Prompt"), isExpanded: $showStylePrompt) {
                         TextEditor(text: $model.apiConfig.stylePrompt)
@@ -1282,6 +1345,8 @@ private struct OrganizerAPISettingsSheet: View {
                     Text(L("Customize how AI names and groups folders. Safety rules and JSON format are always enforced automatically."))
                 }
             }
+            .onChange(of: model.apiConfig) { _ in resetConnectionTest() }
+            .onDisappear { resetConnectionTest() }
             .navigationTitle(L("AI Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

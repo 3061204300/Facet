@@ -16,6 +16,7 @@
 		18D14991A74833E2DBD49B8C /* Hotd0g.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E22F74BC6AD00DF4280A611 /* Hotd0g.swift */; };
 		1AD14646B3806056D6BE25FD /* StoredFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A901B6C8D5B4A624211500AA /* StoredFile.swift */; };
 		1F8C3A18251305F2B4047F62 /* HomeOrganizerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D031D140874981A3633F3C6 /* HomeOrganizerStore.swift */; };
+		8C1D4DD911634B74A23A1A0A /* OrganizerAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E3189CA488A409DA8B7BE23 /* OrganizerAPIClient.swift */; };
 		296489728F3CF7592698760E /* StatusBar.m in Sources */ = {isa = PBXBuildFile; fileRef = DE98B3D6F973884B75323BBF /* StatusBar.m */; };
 		2E85C5362314676F4E50A8EA /* StatusBarStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B5B91F013C23DF0B021F21 /* StatusBarStore.swift */; };
 		32609F7819E78F688518EC9A /* HomeOrganizerTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 880676EBC374BDC3F1233565 /* HomeOrganizerTool.swift */; };
@@ -114,6 +115,7 @@
 		901F6A907D613DE16D9E2276 /* WalletCardTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletCardTool.swift; sourceTree = "<group>"; };
 		973EC022838148FEC7718A70 /* Facet.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Facet.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9D031D140874981A3633F3C6 /* HomeOrganizerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeOrganizerStore.swift; sourceTree = "<group>"; };
+		9E3189CA488A409DA8B7BE23 /* OrganizerAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizerAPIClient.swift; sourceTree = "<group>"; };
 		A30A753F0E7AD6D984F0188B /* FacetWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FacetWidgets.swift; sourceTree = "<group>"; };
 		A901B6C8D5B4A624211500AA /* StoredFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoredFile.swift; sourceTree = "<group>"; };
 		AA7B13505F2F47952CFA13D2 /* CardStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardStore.swift; sourceTree = "<group>"; };
@@ -144,6 +146,7 @@
 				5478B82F918AB1F337BF7729 /* BinaryPlist.swift */,
 				AA7B13505F2F47952CFA13D2 /* CardStore.swift */,
 				9D031D140874981A3633F3C6 /* HomeOrganizerStore.swift */,
+				9E3189CA488A409DA8B7BE23 /* OrganizerAPIClient.swift */,
 				1E22F74BC6AD00DF4280A611 /* Hotd0g.swift */,
 				3563C1EE5E564BFBB502268E /* IconThemeStore.swift */,
 				1BD7E05733642CF9D53C6AAC /* PlistStore.swift */,
@@ -386,6 +389,7 @@
 				0D224F802EA00510E5B62A29 /* CardStore.swift in Sources */,
 				FBCE17F9C8789A9E5C362F75 /* FacetLog.swift in Sources */,
 				1F8C3A18251305F2B4047F62 /* HomeOrganizerStore.swift in Sources */,
+				8C1D4DD911634B74A23A1A0A /* OrganizerAPIClient.swift in Sources */,
 				32609F7819E78F688518EC9A /* HomeOrganizerTool.swift in Sources */,
 				18D14991A74833E2DBD49B8C /* Hotd0g.swift in Sources */,
 				BAC798C3B1DCEBF18E65975D /* Hotd0gShim.m in Sources */,

@@ -116,6 +116,7 @@ struct OrganizerAPIConfig: Codable, Equatable {
     var apiKey: String = ""
     var model: String = "gpt-4o-mini"
     var stylePrompt: String = HomeOrganizerStore.defaultStylePrompt
+    var apiProtocol: OrganizerAPIProtocol = .automatic
 
     var isConfigured: Bool {
         !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -124,8 +125,27 @@ struct OrganizerAPIConfig: Codable, Equatable {
     }
 }
 
+// v0.2.1 installations already have an API config without a protocol field.
+extension OrganizerAPIConfig {
+    init(from decoder: Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        baseURL = try values.decode(String.self, forKey: .baseURL)
+        apiKey = try values.decode(String.self, forKey: .apiKey)
+        model = try values.decode(String.self, forKey: .model)
+        stylePrompt = try values.decodeIfPresent(String.self, forKey: .stylePrompt) ?? stylePrompt
+        let name = try values.decodeIfPresent(String.self, forKey: .apiProtocol)
+        apiProtocol = name.flatMap(OrganizerAPIProtocol.init(rawValue:)) ?? .automatic
+    }
+}
+
 final class HomeOrganizerStore {
     static let shared = HomeOrganizerStore()
+    private let apiClient: OrganizerAPIClient
+
+    init(apiClient: OrganizerAPIClient = .init()) {
+        self.apiClient = apiClient
+    }
 
     private let fm = FileManager.default
     private let libraryRoot = "/private/var/mobile/Library"
@@ -834,37 +854,11 @@ final class HomeOrganizerStore {
     // MARK: - Fetch Available Models (/models)
 
     func fetchModels(config: OrganizerAPIConfig) async throws -> [String] {
-        var base = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty, !key.isEmpty else {
-            throw HomeOrganizerError.api(L("Enter Base URL and API Key first."))
-        }
-        while base.hasSuffix("/") { base.removeLast() }
-        if base.hasSuffix("/chat/completions") {
-            base = String(base.dropLast("/chat/completions".count))
-        }
-        guard let url = URL(string: "\(base)/models") else {
-            throw HomeOrganizerError.api(L("Invalid API URL."))
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 20
-        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        try await apiClient.fetchModels(config: config)
+    }
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let msg = String(data: data, encoding: .utf8) ?? ""
-            throw HomeOrganizerError.api("HTTP \(http.statusCode): \(msg.prefix(160))")
-        }
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let arr = obj["data"] as? [[String: Any]] else {
-            throw HomeOrganizerError.api(L("Could not parse model list."))
-        }
-        let ids = arr.compactMap { $0["id"] as? String }.filter { !$0.isEmpty }.sorted()
-        guard !ids.isEmpty else {
-            throw HomeOrganizerError.api(L("No models returned by server."))
-        }
-        return ids
+    func testConnection(config: OrganizerAPIConfig) async throws -> OrganizerAPIProtocol {
+        try await apiClient.testConnection(config: config)
     }
 
     // MARK: - Reasoning (<think>) Splitter
@@ -910,17 +904,6 @@ final class HomeOrganizerStore {
         widgetPageNumbers: [Int] = [],
         onStreamUpdate: @escaping @Sendable (_ reasoning: String, _ content: String) -> Void
     ) async throws -> (reply: String, reasoning: String?, plan: OrganizerPlan?, options: [String]) {
-        guard config.isConfigured else {
-            throw HomeOrganizerError.api(L("Configure API Base URL, API Key and Model first."))
-        }
-
-        var base = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while base.hasSuffix("/") { base.removeLast() }
-        let endpoint = base.hasSuffix("/chat/completions") ? base : "\(base)/chat/completions"
-        guard let url = URL(string: endpoint) else {
-            throw HomeOrganizerError.api(L("Invalid API URL."))
-        }
-
         let style = config.stylePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let systemPrompt = (style.isEmpty ? Self.defaultStylePrompt : style) + "\n\n" + Self.fixedProtocol
 
@@ -939,115 +922,17 @@ final class HomeOrganizerStore {
         \(appLines)
         """
 
-        var messages: [[String: Any]] = [
-            ["role": "system", "content": systemPrompt],
-            ["role": "user", "content": contextHeader],
-            ["role": "assistant", "content": #"{"reply":"已收到应用列表，请告诉我你想怎么整理。","action":"none","descending":false,"dissolveFolders":false,"folders":[]}"#],
-        ]
-
-        // Include recent conversation turns (max 6, excluding reasoning_content per DeepSeek R1 spec)
-        for turn in history.suffix(6) {
-            messages.append([
-                "role": turn.isUser ? "user" : "assistant",
-                "content": turn.text,
-            ])
+        let acknowledgement = #"{"reply":"已收到应用列表，请告诉我你想怎么整理。","action":"none","descending":false,"dissolveFolders":false,"folders":[]}"#
+        var turns: [(role: String, text: String)] = [("user", contextHeader), ("assistant", acknowledgement)]
+        // Never replay reasoning, errors or image payloads from earlier turns.
+        for turn in history.filter({ !$0.isError }).suffix(6) {
+            turns.append((turn.isUser ? "user" : "assistant", turn.text))
         }
-        // The final user turn carries any reference images as OpenAI-style multimodal content parts.
-        if images.isEmpty {
-            messages.append(["role": "user", "content": userMessage])
-        } else {
-            var parts: [[String: Any]] = [["type": "text", "text": userMessage]]
-            for data in images {
-                let b64 = data.base64EncodedString()
-                parts.append([
-                    "type": "image_url",
-                    "image_url": ["url": "data:image/jpeg;base64,\(b64)"],
-                ])
-            }
-            messages.append(["role": "user", "content": parts])
-        }
-
-        let modelID = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        var body: [String: Any] = [
-            "model": modelID,
-            "messages": messages,
-            "stream": true,
-        ]
-        // DeepSeek reasoner & o1/o3 models may reject or ignore temperature; omit for reasoner models
-        let lowerModel = modelID.lowercased()
-        if !lowerModel.contains("reasoner") && !lowerModel.hasPrefix("o1") && !lowerModel.hasPrefix("o3") {
-            body["temperature"] = 0.3
-        }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 150
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (bytes, response) = try await URLSession.shared.bytes(for: req)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            var errText = ""
-            for try await line in bytes.lines {
-                errText += line
-                if errText.count > 300 { break }
-            }
-            throw HomeOrganizerError.api("HTTP \(http.statusCode): \(errText.prefix(200))")
-        }
-
-        var accumulatedContent = ""
-        var accumulatedReasoning = ""
-        var nonSSELines: [String] = []
-        var sawSSE = false
-
-        for try await line in bytes.lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            guard trimmed.hasPrefix("data:") else {
-                if !sawSSE { nonSSELines.append(trimmed) }
-                continue
-            }
-            sawSSE = true
-            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choices = obj["choices"] as? [[String: Any]],
-                  let delta = choices.first?["delta"] as? [String: Any] else {
-                continue
-            }
-            let rChunk = (delta["reasoning_content"] as? String)
-                ?? (delta["reasoning"] as? String)
-                ?? ""
-            let cChunk = (delta["content"] as? String) ?? ""
-
-            if !rChunk.isEmpty || !cChunk.isEmpty {
-                accumulatedReasoning += rChunk
-                accumulatedContent += cChunk
-                let split = Self.extractThinking(from: accumulatedContent, explicitReasoning: accumulatedReasoning)
-                onStreamUpdate(split.reasoning, split.cleanContent)
-            }
-        }
-
-        // Fallback if a proxy returned non-streaming JSON despite stream=true
-        if !sawSSE && accumulatedContent.isEmpty && !nonSSELines.isEmpty {
-            let joined = nonSSELines.joined(separator: "\n")
-            if let data = joined.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let choices = obj["choices"] as? [[String: Any]],
-               let message = choices.first?["message"] as? [String: Any] {
-                accumulatedReasoning = (message["reasoning_content"] as? String)
-                    ?? (message["reasoning"] as? String)
-                    ?? ""
-                accumulatedContent = (message["content"] as? String) ?? ""
-            }
-        }
-
-        let finalSplit = Self.extractThinking(from: accumulatedContent, explicitReasoning: accumulatedReasoning)
-        let parsed = try parseAIResponse(finalSplit.cleanContent, selectedPages: selectedPages, apps: apps)
-        let finalReasoning = finalSplit.reasoning.isEmpty ? nil : finalSplit.reasoning
-        return (parsed.reply, finalReasoning, parsed.plan, parsed.options)
+        let prompt = OrganizerAPIClient.Prompt(instructions: systemPrompt, history: turns,
+                                                message: userMessage, images: images)
+        let result = try await apiClient.send(config: config, prompt: prompt, onUpdate: onStreamUpdate)
+        let parsed = try parseAIResponse(result.text, selectedPages: selectedPages, apps: apps)
+        return (parsed.reply, result.reasoning.isEmpty ? nil : result.reasoning, parsed.plan, parsed.options)
     }
 
     private func parseAIResponse(
@@ -1129,9 +1014,9 @@ final class HomeOrganizerStore {
                     return nil
                 } ?? []
                 var picked: [HomeScreenApp] = []
-                for n in nums {
+                for n in nums where n > 0 && n <= apps.count {
                     let idx = n - 1
-                    if idx >= 0 && idx < apps.count && usedIndices.insert(idx).inserted {
+                    if usedIndices.insert(idx).inserted {
                         picked.append(apps[idx])
                     }
                 }
